@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Noisy Quadratic • Residual-Tree (3 Sets)</title>
+<script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
+<style>
+  :root{
+    --bg:#f8fafc; --card:#ffffff; --muted:#64748b; --text:#222;
+    --accent:#60a5fa; --ok:#22c55e; --step:#a855f7; --border:#e5e7eb;
+  }
+  body{ margin:0; background:var(--bg); color:var(--text);
+        font-family: ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Arial; }
+  .wrap{ width:min(1200px,96vw); margin:28px auto 64px; padding:0 14px; }
+  h1{ margin:0 0 6px; text-align:center; font-size:1.9rem }
+  p.sub{ margin:0 0 16px; text-align:center; color:var(--muted) }
+  .controls{ display:flex; justify-content:center; margin:10px 0 18px }
+  button{ background:#2563eb; color:#fff; border:none; padding:10px 16px;
+          border-radius:10px; font-weight:600; cursor:pointer;
+          box-shadow:0 2px 8px rgba(0,0,0,.08); }
+  .grid{ display:grid; grid-template-columns: 1.4fr .9fr; gap:18px }
+  .row{ display:grid; grid-template-columns: 1fr 1fr; gap:18px }
+  .card{ background:var(--card); border:1px solid var(--border); border-radius:16px; padding:12px }
+  .plot{ height:260px }
+  @media (max-width:980px){ .grid{grid-template-columns:1fr} .row{grid-template-columns:1fr} }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Noisy Quadratic Dataset</h1>
+    <p class="sub">Purple step = tree trained on residuals of the quadratic and added back. One dataset, three complexities.</p>
+
+    <div class="controls">
+      <button id="regen">Regenerate Data</button>
+    </div>
+
+    <!-- Row 1 -->
+    <div class="row">
+      <div class="card"><div id="plot_main_5" class="plot"></div></div>
+      <div class="card"><div id="plot_res_5"  class="plot"></div></div>
+    </div>
+    <!-- Row 2 -->
+    <div class="row">
+      <div class="card"><div id="plot_main_8" class="plot"></div></div>
+      <div class="card"><div id="plot_res_8"  class="plot"></div></div>
+    </div>
+    <!-- Row 3 -->
+    <div class="row">
+      <div class="card"><div id="plot_main_12" class="plot"></div></div>
+      <div class="card"><div id="plot_res_12"  class="plot"></div></div>
+    </div>
+  </div>
+
+<script>
+(function(){
+  // ----- true function -----
+  function ftrue(x){ return 0.45*x*x - 0.9*x + 1.5; }
+
+  // RNG
+  function randn(){ let u=0,v=0; while(u===0)u=Math.random(); while(v===0)v=Math.random();
+    return Math.sqrt(-2*Math.log(u))*Math.cos(2*Math.PI*v); }
+
+  // data
+  function makeData(n=180, xmin=-5, xmax=5, noise=1.0){
+    const x=[], y=[];
+    for(let i=0;i<n;i++){ const xi=xmin+(xmax-xmin)*Math.random(); x.push(xi); y.push(ftrue(xi)+noise*randn()); }
+    const idx=x.map((v,i)=>[v,i]).sort((a,b)=>a[0]-b[0]).map(p=>p[1]);
+    return { x: idx.map(i=>x[i]), y: idx.map(i=>y[i]) };
+  }
+
+  // residual-trained step ("tree")
+  function fitResidualStep(x, residual, bins){
+    const xmin=Math.min(...x), xmax=Math.max(...x), w=(xmax-xmin)/bins;
+    const buckets=Array.from({length:bins},()=>({s:0,n:0}));
+    for(let i=0;i<x.length;i++){ let k=Math.min(bins-1, Math.max(0, Math.floor((x[i]-xmin)/w)));
+      buckets[k].s+=residual[i]; buckets[k].n++; }
+    const mu=buckets.map(b=>b.n?b.s/b.n:0);
+
+    function predict(xs){ return xs.map(v=>{ let k=Math.min(bins-1, Math.max(0, Math.floor((v-xmin)/w))); return mu[k]; }); }
+
+    const sx=[], sy=[];
+    for(let k=0;k<bins;k++){
+      const L=xmin+k*w, R=xmin+(k+1)*w, val=mu[k];
+      sx.push(L,R); sy.push(val,val);
+      if(k<bins-1){ sx.push(R,R); sy.push(val, mu[k+1]); }
+    }
+    return {predict, sx, sy, xmin, xmax};
+  }
+
+  function gridFrom(x, n=600){ const a=Math.min(...x), b=Math.max(...x);
+    return Array.from({length:n},(_,i)=>a+(b-a)*(i/(n-1))); }
+
+  function drawAll(){
+    const data = makeData(); // shared dataset for all rows
+    const binsList = [5,8,12];
+
+    binsList.forEach(bins=>{
+      // baseline + residuals
+      const base = data.x.map(ftrue);
+      const resid = data.y.map((yy,i)=> yy - base[i]);
+
+      // fit residual tree
+      const tree = fitResidualStep(data.x, resid, bins);
+
+      // main curve (quadratic + residual step)
+      const grid = gridFrom(data.x, 600);
+      const ytrue = grid.map(ftrue);
+      const rhat  = tree.predict(grid);
+      const yhat  = ytrue.map((v,i)=> v + rhat[i]);
+
+      // MAIN
+      Plotly.newPlot(`plot_main_${bins}`, [
+        {x:data.x, y:data.y, mode:'markers', type:'scatter',
+         marker:{size:6,color:'#60a5fa',opacity:.9}, name:'samples'},
+        {x:grid, y:ytrue, mode:'lines', line:{width:3,color:'#22c55e'}, name:'true'},
+        // purple step in function space: add baseline at the same x used in step (sx)
+        {x:tree.sx, y:tree.sx.map((xx,i)=> ftrue(xx) + tree.sy[i]), mode:'lines',
+         line:{width:3,color:'#a855f7'}, name:`residual-tree (bins=${bins})`},
+        {x:[Math.min(...grid), Math.max(...grid)], y:[0,0], mode:'lines',
+         line:{color:'#111', width:2}, hoverinfo:'skip'},
+        {x:[0,0], y:[-1,14], mode:'lines', line:{color:'#111', width:2}, hoverinfo:'skip'}
+      ],{
+        margin:{l:42,r:10,t:8,b:36},
+        paper_bgcolor:'transparent', plot_bgcolor:'transparent',
+        xaxis:{gridcolor:'#e2e8f0'},
+        yaxis:{gridcolor:'#e2e8f0', range:[0,13.5],
+               tickmode:'array', tickvals:[1,2,3,4,5], ticktext:['1','2','3','4','5']},
+        showlegend:false
+      }, {displayModeBar:false, responsive:true});
+
+      // RESIDUAL
+      Plotly.newPlot(`plot_res_${bins}`, [
+        {x:data.x, y:resid, mode:'markers', type:'scatter',
+         marker:{size:6,color:'#ef4444',opacity:.95}, name:'residuals'},
+        {x:tree.sx, y:tree.sy, mode:'lines', line:{width:3,color:'#a855f7'}, name:'residual step'},
+        {x:[Math.min(...grid), Math.max(...grid)], y:[0,0], mode:'lines',
+         line:{color:'#6b7280', width:3}, hoverinfo:'skip'},
+        {x:[0,0], y:[-6,6], mode:'lines', line:{color:'#111', width:2}, hoverinfo:'skip'}
+      ],{
+        margin:{l:42,r:10,t:8,b:36},
+        paper_bgcolor:'transparent', plot_bgcolor:'transparent',
+        xaxis:{gridcolor:'#e2e8f0'},
+        yaxis:{gridcolor:'#e2e8f0', range:[-6,6], dtick:1},
+        showlegend:false
+      }, {displayModeBar:false, responsive:true});
+    });
+  }
+
+  drawAll();
+  document.getElementById('regen').addEventListener('click', drawAll);
+})();
+</script>
+</body>
+</html>
